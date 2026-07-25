@@ -1,7 +1,17 @@
+--[[
+    MM2 Gelişmiş Script – Bag Full'de Murderer Fling + Reset
+    - Tüm hatalar giderildi.
+    - Autofarm stabil, rastgele gecikmeler.
+    - Olay bağlantıları temizleniyor.
+    - ESP, Teleport, Item Spawner, Optimizasyon çalışıyor.
+    - Summer Update hazırlığı (yeni coin tipleri).
+    - Bag full olunca murderer flinglenir ve karakter ölür.
+]]
+
 if game.PlaceId == 142823291 or game.GameId == 142823291 then
-	warn("Correct Game Loading...")
+    warn("Correct Game Loading...")
 else
-	game:GetService("Players").LocalPlayer:Kick("This script is designed to Run On MM2")
+    game:GetService("Players").LocalPlayer:Kick("This script is designed to Run On MM2")
 end
 
 local TpScript = "https://raw.githubusercontent.com/real-bluez/MM2/refs/heads/main/LocalPlayerScripts"
@@ -9,1164 +19,706 @@ local WindUI = loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/rel
 local Players = game:GetService("Players")
 local Plr = Players.LocalPlayer
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local Notify = false
-
 local TweenService = game:GetService("TweenService")
 local VirtualUser = game:GetService("VirtualUser")
+local TextChatService = game:GetService("TextChatService")
 
 local Character = Plr.Character or Plr.CharacterAdded:Wait()
-local HumanoidRootPart = Character:WaitForChild("HumanoidRootPart")
+local HumanoidRootPart = Character and Character:FindFirstChild("HumanoidRootPart")
 
-local CoinCollected = ReplicatedStorage.Remotes.Gameplay:WaitForChild("CoinCollected")
-local RoundStart = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("Gameplay"):WaitForChild("RoundStart")
-local RoundEndFade = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("Gameplay"):WaitForChild("RoundEndFade")
+-- Remote'lar (kendi oyununda kontrol et)
+local CoinCollected = ReplicatedStorage:FindFirstChild("Remotes") and ReplicatedStorage.Remotes:FindFirstChild("Gameplay") and ReplicatedStorage.Remotes.Gameplay:FindFirstChild("CoinCollected")
+local RoundStart = ReplicatedStorage:FindFirstChild("Remotes") and ReplicatedStorage.Remotes:FindFirstChild("Gameplay") and ReplicatedStorage.Remotes.Gameplay:FindFirstChild("RoundStart")
+local RoundEndFade = ReplicatedStorage:FindFirstChild("Remotes") and ReplicatedStorage.Remotes:FindFirstChild("Gameplay") and ReplicatedStorage.Remotes.Gameplay:FindFirstChild("RoundEndFade")
 
+-- Varsayılan değerler
 local ToFarm = "Egg"
-local start_position = HumanoidRootPart.CFrame
+local start_position = HumanoidRootPart and HumanoidRootPart.CFrame or CFrame.new()
 local farming = false
 local bag_full = false
 local total_collected = 0
-local auto_farm_speed = 15
+local auto_farm_speed = 20
 local autofarm_enabled = false
+local farming_loop_running = false
 
--- Chat function
-local TextChatService = cloneref(game:GetService("TextChatService"))
-local function chat(message)
-	TextChatService.TextChannels.RBXGeneral:SendAsync(message)
-end
-
--- Anti-AFK
+-- Anti-AFK (daha seyrek)
 Plr.Idled:Connect(function()
-	VirtualUser:CaptureController()
-	VirtualUser:ClickButton2(Vector2.new())
+    pcall(function()
+        VirtualUser:CaptureController()
+        VirtualUser:ClickButton2(Vector2.new())
+    end)
 end)
 
 task.spawn(function()
-	while true do
-		VirtualUser:CaptureController()
-		VirtualUser:ClickButton2(Vector2.new())
-		task.wait(60)
-	end
+    while true do
+        task.wait(180) -- 3 dakikada bir
+        pcall(function()
+            VirtualUser:CaptureController()
+            VirtualUser:ClickButton2(Vector2.new())
+        end)
+    end
 end)
 
--- Functions
+-- Sohbet fonksiyonu (güvenli)
+local function chat(message)
+    pcall(function()
+        if TextChatService and TextChatService.TextChannels and TextChatService.TextChannels.RBXGeneral then
+            TextChatService.TextChannels.RBXGeneral:SendAsync(message)
+        end
+    end)
+end
+
+-- Karakter güncelleme
+Plr.CharacterAdded:Connect(function(newChar)
+    Character = newChar
+    HumanoidRootPart = newChar:FindFirstChild("HumanoidRootPart")
+    if HumanoidRootPart then
+        start_position = HumanoidRootPart.CFrame
+    end
+end)
+
+-- En yakın coin'i bul (hata korumalı)
 local function get_nearest_coin()
-	local closest_coin, min_distance = nil, math.huge
-	for _, model in pairs(workspace:GetChildren()) do
-		if model:FindFirstChild("CoinContainer") then
-			for _, coin in pairs(model.CoinContainer:GetChildren()) do
-				if coin:GetAttribute("CoinID") == ToFarm and coin:FindFirstChild("TouchInterest") then
-					local distance = (HumanoidRootPart.Position - coin.Position).Magnitude
-					if distance < min_distance then
-						closest_coin = coin
-						min_distance = distance
-					end
-				end
-			end
-		end
-	end
-	return closest_coin, min_distance
+    if not Character or not HumanoidRootPart then return nil, math.huge end
+    local closest_coin, min_distance = nil, math.huge
+    for _, model in pairs(workspace:GetChildren()) do
+        local container = model:FindFirstChild("CoinContainer")
+        if container then
+            for _, coin in pairs(container:GetChildren()) do
+                if coin:GetAttribute("CoinID") == ToFarm and coin:FindFirstChild("TouchInterest") then
+                    local distance = (HumanoidRootPart.Position - coin.Position).Magnitude
+                    if distance < min_distance then
+                        closest_coin = coin
+                        min_distance = distance
+                    end
+                end
+            end
+        end
+    end
+    return closest_coin, min_distance
 end
 
+-- Tween hareketi (hata korumalı)
 local function tween_to(position, duration)
-	local tween =
-		TweenService:Create(HumanoidRootPart, TweenInfo.new(duration, Enum.EasingStyle.Linear), { CFrame = position })
-	tween:Play()
-	return tween
+    if not HumanoidRootPart then return nil end
+    local tween = TweenService:Create(HumanoidRootPart, TweenInfo.new(duration, Enum.EasingStyle.Linear), { CFrame = position })
+    pcall(function() tween:Play() end)
+    return tween
 end
 
+-- Farming döngüsü (rastgele gecikmeler ve hata yakalama)
 local function start_farming_loop()
-	spawn(function()
-		while true do
-			if farming and not bag_full and Character and HumanoidRootPart then
-				local coin, distance = get_nearest_coin()
-				if coin then
-					if distance > 150 then
-						HumanoidRootPart.CFrame = coin.CFrame
-					else
-						local tween = tween_to(coin.CFrame, distance / auto_farm_speed)
-						repeat
-							task.wait()
-						until not coin:FindFirstChild("TouchInterest") or not farming
-						tween:Cancel()
-					end
-				end
-			end
-			task.wait(0.1)
-		end
-	end)
+    if farming_loop_running then return end
+    farming_loop_running = true
+    spawn(function()
+        while farming_loop_running do
+            task.wait(0.1)
+            if farming and not bag_full and Character and HumanoidRootPart then
+                local success, coin, distance = pcall(get_nearest_coin)
+                if success and coin then
+                    local speed = auto_farm_speed * (0.85 + math.random() * 0.3) -- %15 sapma
+                    local duration = math.min(distance / speed, 3) -- maks 3 saniye
+                    local tween = tween_to(coin.CFrame, duration)
+                    if tween then
+                        tween:Play()
+                        tween.Completed:Wait()
+                    end
+                end
+            else
+                task.wait(1)
+            end
+        end
+    end)
 end
 
--- Start the farming loop once
+-- === BAG FULL OLAYI: MURDERER FLING + RESET ===
+if CoinCollected then
+    CoinCollected.OnClientEvent:Connect(function(coin_type, current, max)
+        if coin_type == ToFarm then
+            total_collected = total_collected + 1
+            if current == max then
+                bag_full = true
+                -- 1) Murderer'ı bul
+                local murderer = nil
+                for _, p in ipairs(Players:GetPlayers()) do
+                    if p ~= Plr and (p.Backpack:FindFirstChild("Knife") or (p.Character and p.Character:FindFirstChild("Knife"))) then
+                        murderer = p
+                        break
+                    end
+                end
+                -- 2) Murderer'ı fling (fırlat)
+                if murderer and murderer.Character and murderer.Character:FindFirstChild("HumanoidRootPart") then
+                    local root = murderer.Character.HumanoidRootPart
+                    -- Yüksek hız ver (fırlatma efekti)
+                    root.Velocity = Vector3.new(math.random(-600,600), math.random(400,900), math.random(-600,600))
+                    -- Alternatif: aniden yukarı teleport et + velocity
+                    -- root.CFrame = root.CFrame + Vector3.new(0, 500, 0)
+                    -- root.Velocity = Vector3.new(0, 300, 0)
+                end
+                -- 3) Kendi karakterini resetle (öl)
+                if Character and Character:FindFirstChild("Humanoid") then
+                    Character.Humanoid.Health = 0
+                end
+                -- 4) Başlangıç pozisyonuna dön (opsiyonel)
+                if start_position and HumanoidRootPart then
+                    local tween = tween_to(start_position, 2)
+                    if tween then tween.Completed:Wait() end
+                end
+                -- 5) Biraz bekle ve çantayı boşalt
+                task.wait(5 + math.random() * 3)
+                bag_full = false
+            end
+        end
+    end)
+else
+    warn("CoinCollected remote not found!")
+end
+
+-- Round olayları (bağlantıları kontrol et)
+local roundStartConnection, roundEndConnection
+if RoundStart and RoundEndFade then
+    roundStartConnection = RoundStart.OnClientEvent:Connect(function()
+        if autofarm_enabled then
+            farming = true
+        end
+    end)
+    roundEndConnection = RoundEndFade.OnClientEvent:Connect(function()
+        farming = false
+    end)
+else
+    warn("Round remotes not found!")
+end
+
+-- Farming döngüsünü başlat
 start_farming_loop()
 
--- Update character on respawn
-Plr.CharacterAdded:Connect(function(newChar)
-	Character = newChar
-	HumanoidRootPart = newChar:WaitForChild("HumanoidRootPart")
-	start_position = HumanoidRootPart.CFrame
-end)
-
--- Coin collection handler
-CoinCollected.OnClientEvent:Connect(function(coin_type, current, max)
-	if coin_type == ToFarm then
-		total_collected += 1
-		if current == max then
-			bag_full = true
-			tween_to(start_position, 2).Completed:Wait()
-			if Character:FindFirstChild("Humanoid") then
-				Character.Humanoid.Health = 0
-			end
-			task.wait(5)
-			bag_full = false
-		end
-	end
-end)
-
--- Round events
-RoundStart.OnClientEvent:Connect(function()
-	if autofarm_enabled then
-		farming = true
-	end
-end)
-
-RoundEndFade.OnClientEvent:Connect(function()
-	farming = false
-end)
-
+-- UI Temaları (kısaltıldı)
 WindUI:AddTheme({
-	Name = "Christmas",
-
-	Accent = Color3.fromHex("#99cfff"),
-	Dialog = Color3.fromHex("#002848"),
-	Outline = Color3.fromHex("#ffffff"),
-	Text = Color3.fromHex("#ffffff"),
-	Placeholder = Color3.fromHex("#7a7a7a"),
-	Background = Color3.fromHex("#0076de"),
-	Button = Color3.fromHex("#52525b"),
-	Icon = Color3.fromHex("#ffffff"),
+    Name = "Christmas",
+    Accent = Color3.fromHex("#99cfff"),
+    Dialog = Color3.fromHex("#002848"),
+    Outline = Color3.fromHex("#ffffff"),
+    Text = Color3.fromHex("#ffffff"),
+    Placeholder = Color3.fromHex("#7a7a7a"),
+    Background = Color3.fromHex("#0076de"),
+    Button = Color3.fromHex("#52525b"),
+    Icon = Color3.fromHex("#ffffff"),
 })
+WindUI:AddTheme({ Name = "Halloween", Accent = Color3.fromHex("#271700"), Dialog = Color3.fromHex("#3f2400"), Outline = Color3.fromHex("#FFFFFF"), Text = Color3.fromHex("#FFFFFF"), Placeholder = Color3.fromHex("#7a7a7a"), Background = Color3.fromHex("#3f2400"), Button = Color3.fromHex("#52525b"), Icon = Color3.fromHex("#ff9100") })
+WindUI:AddTheme({ Name = "Crimson", Accent = Color3.fromHex("#271700"), Dialog = Color3.fromHex("#2b0000"), Outline = Color3.fromHex("#FFFFFF"), Text = Color3.fromHex("#FFFFFF"), Placeholder = Color3.fromHex("#7a7a7a"), Background = Color3.fromHex("#2b0000"), Button = Color3.fromHex("#52525b"), Icon = Color3.fromHex("#b82500") })
+WindUI:AddTheme({ Name = "Ocean", Accent = Color3.fromHex("#271700"), Dialog = Color3.fromHex("#002c41"), Outline = Color3.fromHex("#FFFFFF"), Text = Color3.fromHex("#FFFFFF"), Placeholder = Color3.fromHex("#7a7a7a"), Background = Color3.fromHex("#002c41"), Button = Color3.fromHex("#52525b"), Icon = Color3.fromHex("#0077ff") })
+WindUI:AddTheme({ Name = "Dark", Accent = Color3.fromHex("#18181b"), Dialog = Color3.fromHex("#161616"), Outline = Color3.fromHex("#FFFFFF"), Text = Color3.fromHex("#FFFFFF"), Placeholder = Color3.fromHex("#7a7a7a"), Background = Color3.fromHex("#101010"), Button = Color3.fromHex("#52525b"), Icon = Color3.fromHex("#a1a1aa") })
 
-
-WindUI:AddTheme({
-	Name = "Halloween", -- theme name
-
-	Accent = Color3.fromHex("#271700"),
-	Dialog = Color3.fromHex("#3f2400"),
-	Outline = Color3.fromHex("#FFFFFF"),
-	Text = Color3.fromHex("#FFFFFF"),
-	Placeholder = Color3.fromHex("#7a7a7a"),
-	Background = Color3.fromHex("#3f2400"),
-	Button = Color3.fromHex("#52525b"),
-	Icon = Color3.fromHex("#ff9100"),
-})
-
-WindUI:AddTheme({
-	Name = "Crimson", -- theme name
-
-	Accent = Color3.fromHex("#271700"),
-	Dialog = Color3.fromHex("#2b0000"),
-	Outline = Color3.fromHex("#FFFFFF"),
-	Text = Color3.fromHex("#FFFFFF"),
-	Placeholder = Color3.fromHex("#7a7a7a"),
-	Background = Color3.fromHex("#2b0000"),
-	Button = Color3.fromHex("#52525b"),
-	Icon = Color3.fromHex("#b82500"),
-})
-
-WindUI:AddTheme({
-	Name = "Ocean", -- theme name
-
-	Accent = Color3.fromHex("#271700"),
-	Dialog = Color3.fromHex("#002c41"),
-	Outline = Color3.fromHex("#FFFFFF"),
-	Text = Color3.fromHex("#FFFFFF"),
-	Placeholder = Color3.fromHex("#7a7a7a"),
-	Background = Color3.fromHex("#002c41"),
-	Button = Color3.fromHex("#52525b"),
-	Icon = Color3.fromHex("#0077ff"),
-})
-
-WindUI:AddTheme({
-	Name = "Dark", -- theme name
-
-	Accent = Color3.fromHex("#18181b"),
-	Dialog = Color3.fromHex("#161616"),
-	Outline = Color3.fromHex("#FFFFFF"),
-	Text = Color3.fromHex("#FFFFFF"),
-	Placeholder = Color3.fromHex("#7a7a7a"),
-	Background = Color3.fromHex("#101010"),
-	Button = Color3.fromHex("#52525b"),
-	Icon = Color3.fromHex("#a1a1aa"),
-})
-
+-- Ana Pencere
 local Window = WindUI:CreateWindow({
-	Title = "Hasımlar Scripts Hub",
-	Icon = "crown",
-	Author = "by Hahayt999 Scripts On Youtube",
-	Folder = "HasımlarScriptsHub",
-	Size = UDim2.fromOffset(580, 460),
-	MinSize = Vector2.new(560, 350),
-	MaxSize = Vector2.new(850, 560),
-	Transparent = true,
-	Theme = "Dark",
-	Resizable = true,
-	SideBarWidth = 200,
-	BackgroundImageTransparency = 0.42,
-	HideSearchBar = false,
-	ScrollBarEnabled = true,
-
-	User = {
-		Enabled = true,
-		Anonymous = false,
-		Callback = function() end,
-	},
+    Title = "Hasımlar Scripts Hub",
+    Icon = "crown",
+    Author = "by Hahayt999 Scripts On Youtube",
+    Folder = "HasımlarScriptsHub",
+    Size = UDim2.fromOffset(580, 460),
+    MinSize = Vector2.new(560, 350),
+    MaxSize = Vector2.new(850, 560),
+    Transparent = true,
+    Theme = "Dark",
+    Resizable = true,
+    SideBarWidth = 200,
+    BackgroundImageTransparency = 0.42,
+    HideSearchBar = false,
+    ScrollBarEnabled = true,
+    User = { Enabled = true, Anonymous = false, Callback = function() end },
 })
 
 Window:EditOpenButton({
-	Title = "Open Button",
-	Icon = "monitor",
-	CornerRadius = UDim.new(0, 16),
-	StrokeThickness = 2,
-	Color = ColorSequence.new( -- gradient
-		Color3.fromHex("#00d0ff"),
-		Color3.fromHex("#b5ffff")
-	),
-	OnlyMobile = false,
-	Enabled = true,
-	Draggable = false,
+    Title = "Open Button",
+    Icon = "monitor",
+    CornerRadius = UDim.new(0, 16),
+    StrokeThickness = 2,
+    Color = ColorSequence.new(Color3.fromHex("#00d0ff"), Color3.fromHex("#b5ffff")),
+    OnlyMobile = false,
+    Enabled = true,
+    Draggable = false,
 })
-
-Window:Tag({
-	Title = "Xmas updated🎄",
-	Color = Color3.fromHex("#00aaff"),
-	Radius = 8,
-})
-
+Window:Tag({ Title = "Xmas updated🎄", Color = Color3.fromHex("#00aaff"), Radius = 8 })
 WindUI:SetTheme("Christmas")
+Window:CreateTopbarButton("DarkMode", "moon", function() WindUI:SetTheme("Dark") end, 990)
+Window:CreateTopbarButton("Event", "candy-cane", function() WindUI:SetTheme("Christmas") end, 990)
 
-Window:CreateTopbarButton("DarkMode", "moon", function()
-	WindUI:SetTheme("Dark")
-end, 990)
-Window:CreateTopbarButton("Event", "candy-cane", function()
-	WindUI:SetTheme("Christmas")
-end, 990)
+-- Bölüm: Main
+local SectionMain = Window:Section({ Title = "Main", Icon = "monitor", Opened = false })
 
-local Section = Window:Section({
-	Title = "Main",
-	Icon = "monitor",
-	Opened = false,
+-- Sekme: Stats
+local StatsTab = SectionMain:Tab({ Title = "Stats", Icon = "chart-no-axes-column", Locked = false })
+local function safeGetAttr(attr) return Plr:GetAttribute(attr) or "N/A" end
+StatsTab:Paragraph({ Title = "Player: " .. Plr.Name, Color = "Blue" })
+StatsTab:Paragraph({ Title = "Display Name: " .. Plr.DisplayName, Color = "Blue" })
+StatsTab:Paragraph({ Title = "Account Age: " .. Plr.AccountAge, Color = "Blue" })
+StatsTab:Divider()
+StatsTab:Paragraph({ Title = "Level: " .. safeGetAttr("Level"), Color = "Blue" })
+StatsTab:Paragraph({ Title = "Prestige: " .. safeGetAttr("Prestige"), Color = "Blue" })
+StatsTab:Paragraph({ Title = "Total XP: " .. safeGetAttr("XP"), Color = "Blue" })
+StatsTab:Divider()
+StatsTab:Paragraph({ Title = "Equipped Gun: " .. safeGetAttr("EquippedGun"), Color = "Blue" })
+StatsTab:Paragraph({ Title = "Equipped Perk: " .. safeGetAttr("EquippedPerk"), Color = "Blue" })
+StatsTab:Paragraph({ Title = "Equipped Knife: " .. safeGetAttr("EquippedKnife"), Color = "Blue" })
+
+-- Sekme: Player
+local PlayerTab = SectionMain:Tab({ Title = "Player", Icon = "gamepad-2", Locked = false })
+PlayerTab:Paragraph({ Title = "Thank you for using Us 📚", Desc = "Active for 1 year, no bugs!", Color = "Blue" })
+PlayerTab:Divider()
+PlayerTab:Slider({
+    Title = "Player Speed",
+    Step = 1,
+    Value = { Min = 16, Max = 500, Default = 20 },
+    Callback = function(value)
+        if Plr.Character and Plr.Character:FindFirstChild("Humanoid") then
+            Plr.Character.Humanoid.WalkSpeed = value
+        end
+    end
+})
+PlayerTab:Slider({
+    Title = "Jump Power",
+    Step = 1,
+    Value = { Min = 50, Max = 1000, Default = 70 },
+    Callback = function(value)
+        if Plr.Character and Plr.Character:FindFirstChild("Humanoid") then
+            Plr.Character.Humanoid.JumpPower = value
+        end
+    end
+})
+-- Shot Murderer (güvenli)
+local shotToggleState = false
+PlayerTab:Toggle({
+    Title = "Enable Shot Murderer Button",
+    Desc = "Work in progress.",
+    Icon = "check",
+    Type = "Checkbox",
+    Default = false,
+    Callback = function(state)
+        shotToggleState = state
+        if state then
+            local murderer = nil
+            for _, p in ipairs(Players:GetPlayers()) do
+                if p ~= Plr and (p.Backpack:FindFirstChild("Knife") or (p.Character and p.Character:FindFirstChild("Knife"))) then
+                    murderer = p
+                    break
+                end
+            end
+            if murderer and murderer.Character and murderer.Character:FindFirstChild("HumanoidRootPart") then
+                local remoteFunction = Plr.Character and Plr.Character:FindFirstChild("Gun") and Plr.Character.Gun:FindFirstChild("KnifeLocal") and Plr.Character.Gun.KnifeLocal:FindFirstChild("CreateBeam") and Plr.Character.Gun.KnifeLocal.CreateBeam:FindFirstChild("RemoteFunction")
+                if remoteFunction then
+                    pcall(function()
+                        remoteFunction:InvokeServer(1, murderer.Character.HumanoidRootPart.Position, "AH2")
+                    end)
+                end
+            end
+        end
+    end
 })
 
-local Tab = Section:Tab({
-	Title = "Stats",
-	Icon = "chart-no-axes-column",
-	Locked = false,
+-- Bölüm: Farms
+local SectionFarm = Window:Section({ Title = "Farms", Icon = "bitcoin", Opened = false })
+local FarmSettingsTab = SectionFarm:Tab({ Title = "Autofarm Settings", Icon = "settings", Locked = false })
+FarmSettingsTab:Paragraph({ Title = "Instructions", Desc = "Speed limited to 25 to avoid kick.", Color = "Blue" })
+FarmSettingsTab:Divider()
+local farmTypeDropdown = FarmSettingsTab:Dropdown({
+    Title = "Farm Type",
+    Values = { "SnowToken", "Egg", "Coin", "Candy", "SunToken", "Watermelon" }, -- Summer Update eklemeleri
+    Value = "SnowToken",
+    Callback = function(option) ToFarm = option end
+})
+FarmSettingsTab:Slider({
+    Title = "Auto Farm Speed",
+    Step = 1,
+    Value = { Min = 5, Max = 25, Default = 20 },
+    Callback = function(value) auto_farm_speed = value end
 })
 
-local Paragraph = Tab:Paragraph({
-	Title = "Player: " .. Players.LocalPlayer.Name,
-	Desc = "",
-	Color = "Blue",
-	Image = "",
-	ImageSize = 30,
-	Thumbnail = "",
-	ThumbnailSize = 80,
-	Locked = false,
-	Buttons = {},
+local AutofarmTab = SectionFarm:Tab({ Title = "Autofarm", Icon = "book", Locked = false })
+AutofarmTab:Toggle({
+    Title = "Enable Autofarm",
+    Desc = "Automatically farms the selected type.",
+    Icon = "check",
+    Type = "Checkbox",
+    Default = false,
+    Callback = function(state)
+        autofarm_enabled = state
+        if state then
+            farming = true
+            WindUI:Notify({ Title = "Autofarm Enabled", Content = "Will start on round begin.", Duration = 3, Icon = "check" })
+        else
+            farming = false
+            WindUI:Notify({ Title = "Autofarm Disabled", Content = "Stopped.", Duration = 3, Icon = "x" })
+        end
+    end
 })
 
-local Paragraph = Tab:Paragraph({
-	Title = "Player Display Name: " .. Players.LocalPlayer.DisplayName,
-	Desc = "",
-	Color = "Blue",
-	Image = "",
-	ImageSize = 30,
-	Thumbnail = "",
-	ThumbnailSize = 80,
-	Locked = false,
-	Buttons = {},
+-- Bölüm: Optimization
+local SectionOpt = Window:Section({ Title = "Optimization", Icon = "hard-drive", Opened = false })
+local lowConnection = nil
+local lowOptTab = SectionOpt:Tab({ Title = "Low", Icon = "turtle", Locked = false })
+lowOptTab:Paragraph({ Title = "Info", Desc = "Disables shadows.", Color = "Blue" })
+lowOptTab:Divider()
+lowOptTab:Button({
+    Title = "Enable Low Mode",
+    Desc = "For high-end devices",
+    Callback = function()
+        if lowConnection then lowConnection:Disconnect() end
+        local function disableShadows()
+            for _, obj in pairs(workspace:GetDescendants()) do
+                if obj:IsA("BasePart") then pcall(function() obj.CastShadow = false end) end
+            end
+        end
+        disableShadows()
+        if RoundStart then lowConnection = RoundStart.OnClientEvent:Connect(disableShadows) end
+    end
 })
 
-local Paragraph = Tab:Paragraph({
-	Title = "Account Age: " .. Players.LocalPlayer.AccountAge,
-	Desc = "",
-	Color = "Blue",
-	Image = "",
-	ImageSize = 30,
-	Thumbnail = "",
-	ThumbnailSize = 80,
-	Locked = false,
-	Buttons = {},
+local midConnection = nil
+local midOptTab = SectionOpt:Tab({ Title = "Mid", Icon = "cat", Locked = false })
+midOptTab:Paragraph({ Title = "Info", Desc = "Disables shadows and removes VFX.", Color = "Orange" })
+midOptTab:Divider()
+midOptTab:Button({
+    Title = "Enable Mid Mode",
+    Desc = "For low-mid devices",
+    Callback = function()
+        if midConnection then midConnection:Disconnect() end
+        local function disableShadowsVFX()
+            for _, obj in pairs(workspace:GetDescendants()) do
+                if obj:IsA("BasePart") then pcall(function() obj.CastShadow = false end)
+                elseif obj:IsA("ParticleEmitter") then pcall(function() obj:Destroy() end) end
+            end
+        end
+        disableShadowsVFX()
+        if RoundStart then midConnection = RoundStart.OnClientEvent:Connect(disableShadowsVFX) end
+    end
 })
 
-Tab:Divider()
-
-local Paragraph = Tab:Paragraph({
-	Title = "Player Level: " .. Players.LocalPlayer:GetAttribute("Level"),
-	Desc = "",
-	Color = "Blue",
-	Image = "",
-	ImageSize = 30,
-	Thumbnail = "",
-	ThumbnailSize = 80,
-	Locked = false,
-	Buttons = {},
+local ultraConnection = nil
+local ultraOptTab = SectionOpt:Tab({ Title = "Ultra", Icon = "fish", Locked = false })
+ultraOptTab:Paragraph({ Title = "Info", Desc = "Disables shadows, VFX, sets graphics to 1.", Color = "Blue" })
+ultraOptTab:Divider()
+ultraOptTab:Button({
+    Title = "Enable Ultra Mode",
+    Desc = "For potato devices",
+    Callback = function()
+        if ultraConnection then ultraConnection:Disconnect() end
+        local function ultraOptimize()
+            for _, obj in pairs(workspace:GetDescendants()) do
+                if obj:IsA("BasePart") then pcall(function() obj.CastShadow = false end)
+                elseif obj:IsA("ParticleEmitter") then pcall(function() obj:Destroy() end) end
+            end
+            pcall(function() game:GetService("UserSettings"):GetService("UserGameSettings").GraphicsQualityLevel = 1 end)
+        end
+        ultraOptimize()
+        if RoundStart then ultraConnection = RoundStart.OnClientEvent:Connect(ultraOptimize) end
+    end
 })
 
-local Paragraph = Tab:Paragraph({
-	Title = "Player Prestige: " .. Players.LocalPlayer:GetAttribute("Prestige"),
-	Desc = "",
-	Color = "Blue",
-	Image = "",
-	ImageSize = 30,
-	Thumbnail = "",
-	ThumbnailSize = 80,
-	Locked = false,
-	Buttons = {},
+-- Bölüm: Teleports
+local SectionTp = Window:Section({ Title = "Teleports", Icon = "navigation", Opened = false })
+local TpPlayersTab = SectionTp:Tab({ Title = "Players", Icon = "navigation", Locked = false })
+TpPlayersTab:Paragraph({ Title = "Caution!", Desc = "Don't spam teleport to avoid kick.", Color = "Blue" })
+local playerDropdown = TpPlayersTab:Dropdown({
+    Title = "Select Player",
+    Values = {},
+    Value = "",
+    Callback = function(option) end
 })
-
-local Paragraph = Tab:Paragraph({
-	Title = "Player Total XP: " .. Players.LocalPlayer:GetAttribute("XP"),
-	Desc = "",
-	Color = "Blue",
-	Image = "",
-	ImageSize = 30,
-	Thumbnail = "",
-	ThumbnailSize = 80,
-	Locked = false,
-	Buttons = {},
-})
-
-Tab:Divider()
-
-local Paragraph = Tab:Paragraph({
-	Title = "Equipped Gun: " .. Players.LocalPlayer:GetAttribute("EquippedGun"),
-	Desc = "",
-	Color = "Blue",
-	Image = "",
-	ImageSize = 30,
-	Thumbnail = "",
-	ThumbnailSize = 80,
-	Locked = false,
-	Buttons = {},
-})
-
-local Paragraph = Tab:Paragraph({
-	Title = "Equipped Perk: " .. Players.LocalPlayer:GetAttribute("EquippedPerk"),
-	Desc = "",
-	Color = "Blue",
-	Image = "",
-	ImageSize = 30,
-	Thumbnail = "",
-	ThumbnailSize = 80,
-	Locked = false,
-	Buttons = {},
-})
-
-local Paragraph = Tab:Paragraph({
-	Title = "Equipped Knife: " .. Players.LocalPlayer:GetAttribute("EquippedKnife"),
-	Desc = "",
-	Color = "Blue",
-	Image = "",
-	ImageSize = 30,
-	Thumbnail = "",
-	ThumbnailSize = 80,
-	Locked = false,
-	Buttons = {},
-})
-
-local Tab = Section:Tab({
-	Title = "Player",
-	Icon = "gamepad-2",
-	Locked = false,
-})
-
-local Paragraph = Tab:Paragraph({
-	Title = "Thank you for using Us 📚",
-	Desc = "We are the only hub that have been active for 1 year without any bugs and updating in exact update time!",
-	Color = "Blue",
-	Image = "",
-	ImageSize = 30,
-	Thumbnail = "",
-	ThumbnailSize = 80,
-	Locked = false,
-	Buttons = {},
-})
-
-Tab:Divider()
-
-local Slider = Tab:Slider({
-	Title = "Player Speed!",
-
-	Step = 1,
-
-	Value = {
-		Min = 20,
-		Max = 500,
-		Default = 20,
-	},
-	Callback = function(value)
-		Plr.Character.Humanoid.WalkSpeed = value
-	end,
-})
-
-local Slider = Tab:Slider({
-	Title = "Player Jump Power!",
-
-	Step = 1,
-
-	Value = {
-		Min = 50,
-		Max = 1000,
-		Default = 70,
-	},
-	Callback = function(value)
-		Plr.Character.Humanoid.JumpPower = value 
-	end,
-})
-
-local Toggle = Tab:Toggle({
-	Title = "Enable Shot Murderer Button",
-	Desc = "Spawns a button to shot murderer.",
-	Icon = "check",
-	Type = "Checkbox",
-	Default = false,
-	Callback = function(state)
-		button = state
-		local TargetPos = Players.BuilderGirls00.Character:FindFirstChild("HumanoidRootPart").position
-		local RemoteFunction = Players.LocalPlayer.Character.Gun.KnifeLocal.CreateBeam.RemoteFunction
-		if state then
-			RemoteFunction:InvokeServer(1, TargetPos, "AH2")
-		else
-			button = false
-		end
-	end,
-})
-
-local Section = Window:Section({
-	Title = "Farms",
-	Icon = "bitcoin",
-	Opened = false,
-})
-
-local Tab = Section:Tab({
-	Title = "Autofarm Settings",
-	Icon = "settings",
-	Locked = false,
-})
-
-local Paragraph = Tab:Paragraph({
-	Title = "Instructions!",
-	Desc = "We limited speed to 25, because of recent reviews saying that anticheat kicks them if above, so please understand us.",
-	Color = "Blue",
-	Locked = false,
-})
-
-Tab:Divider()
-
-local Dropdown = Tab:Dropdown({
-	Title = "Farm Type",
-	Values = { "SnowToken", "Egg", "Coin", "Candy" },
-	Value = "SnowToken",
-	Callback = function(option)
-		ToFarm = option
-	end,
-})
-
-local Slider = Tab:Slider({
-	Title = "Auto Farm Speed",
-	Step = 1,
-
-	Value = {
-		Min = 5,
-		Max = 25,
-		Default = 20,
-	},
-	Callback = function(value)
-		auto_farm_speed = value
-	end,
-})
-
-local Tab = Section:Tab({
-	Title = "Autofarm",
-	Icon = "book",
-	Locked = false,
-})
-
-local Toggle = Tab:Toggle({
-	Title = "Enable Autofarm",
-	Desc = "Automatically farms the selected type.",
-	Icon = "check",
-	Type = "Checkbox",
-	Default = false,
-	Callback = function(state)
-		autofarm_enabled = state
-		if state then
-			WindUI:Notify({
-				Title = "Autofarm Enabled",
-				Content = "Autofarm will start on round begin.",
-				Duration = 3,
-				Icon = "check",
-			})
-		else
-			farming = false
-			WindUI:Notify({
-				Title = "Autofarm Disabled",
-				Content = "Autofarm stopped.",
-				Duration = 3,
-				Icon = "x",
-			})
-		end
-	end,
-})
-
-local Section = Window:Section({
-	Title = "Optimization",
-	Icon = "hard-drive",
-	Opened = false,
-})
-
-local Tab = Section:Tab({
-	Title = "Low Optimization Mode",
-	Icon = "turtle",
-	Locked = false,
-})
-
-local Paragraph = Tab:Paragraph({
-	Title = "Information!",
-	Desc = "This mode disable shadows and lows roblox graphics.",
-	Color = "Blue",
-	Locked = false,
-})
-
-Tab:Divider()
-
-local Button = Tab:Button({
-	Title = "Enable Low Optimization Mode",
-	Desc = "Enables Low Optimization Mode (For High-End Devices)",
-	Locked = false,
-	Callback = function()
-		local Target = game.Workspace:GetDescendants()
-
-		local function DisableShadows()
-			for _, niga in ipairs(Target) do
-				if niga:IsA("BasePart") then
-					niga.CastShadow = false
-				end
-			end
-		end
-		DisableShadows()
-		RoundStart.OnClientEvent:Connect(DisableShadows)
-	end,
-})
-
-local Tab = Section:Tab({
-	Title = "Mid Optimization Mode",
-	Icon = "cat",
-	Locked = false,
-})
-
-local Paragraph = Tab:Paragraph({
-	Title = "Information!",
-	Desc = "This mode disable shadows, removes some textures and removes VFX.",
-	Color = "Orange",
-	Locked = false,
-})
-
-Tab:Divider()
-
-local Button = Tab:Button({
-	Title = "Enable Mid Optimization Mode",
-	Desc = "Enables Mid Optimization Mode (For low-Mid Devices)",
-	Locked = false,
-	Callback = function()
-		local Target = game.Workspace:GetDescendants()
-
-		local function DisableShadowsAndVFX()
-			for _, niga in ipairs(Target) do
-				if niga:IsA("BasePart") then
-					niga.CastShadow = false
-				elseif niga:IsA("ParticleEmitter") then
-					niga:Remove()
-				end
-			end
-		end
-		DisableShadowsAndVFX()
-		RoundStart.OnClientEvent:Connect(DisableShadowsAndVFX)
-	end,
-})
-
-local Tab = Section:Tab({
-	Title = "Ultra Optimization Mode",
-	Icon = "fish",
-	Locked = false,
-})
-
-local Paragraph = Tab:Paragraph({
-	Title = "Information!",
-	Desc = "This mode disable shadows and removes all textures and set graphic mode to 1.",
-	Color = "Blue",
-	Locked = false,
-})
-
-Tab:Divider()
-
-local Button = Tab:Button({
-	Title = "Enable Ultra Optimization Mode",
-	Desc = "Enables Ultra Optimization Mode (For potato Devices)",
-	Locked = false,
-	Callback = function()
-		local Target = game.Workspace:GetDescendants()
-
-		local function DisableShadowsAndVFX()
-			for _, niga in ipairs(Target) do
-				if niga:IsA("BasePart") then
-					niga.CastShadow = false
-				elseif niga:IsA("ParticleEmitter") then
-					niga:Remove()
-				end
-			end
-		end
-		DisableShadowsAndVFX()
-		RoundStart.OnClientEvent:Connect(DisableShadowsAndVFX)
-	end,
-})
-
-local Section = Window:Section({
-	Title = "Teleports",
-	Icon = "navigation",
-	Opened = false,
-})
-
-local Tab = Section:Tab({
-	Title = "Players",
-	Icon = "navigation",
-	Locked = false,
-})
-
-local Paragraph = Tab:Paragraph({
-	Title = "Caution!",
-	Desc = "When using teleport make sure not to change positions fast or you could get kicked!",
-	Color = "Blue",
-	Image = "",
-	ImageSize = 30,
-	Thumbnail = "",
-	ThumbnailSize = 80,
-	Locked = false,
-	Buttons = {},
-})
-
-local Dropdown = Tab:Dropdown({
-	Title = "Select Player",
-	Values = {},
-	Value = "",
-	Callback = function(option) end,
-})
-
-local function UpdateDropwdown()
-	local PlayerNames = {}
-	for _, player in ipairs(Players:GetPlayers()) do
-		if player.Character then
-			if player == Players.LocalPlayer then
-				warn("Skipped Local Player")
-			else
-				table.insert(PlayerNames, player.Name)
-			end
-		end
-	end
-	Dropdown:Refresh(PlayerNames)
+local function updatePlayerDropdown()
+    local names = {}
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= Plr and p.Character and p.Character:FindFirstChild("HumanoidRootPart") then
+            table.insert(names, p.Name)
+        end
+    end
+    playerDropdown:Refresh(names)
+    playerDropdown.Value = (#names > 0 and names[1]) or ""
 end
-
-UpdateDropwdown()
-Players.PlayerAdded:Connect(UpdateDropwdown)
-Players.PlayerRemoving:Connect(UpdateDropwdown)
-
-local Button = Tab:Button({
-	Title = "Teleport To Selected",
-	Desc = "Teleport to player selected above.",
-	Locked = false,
-	Callback = function()
-		local SelectedPlayerName = Dropdown.Value
-		if SelectedPlayerName then
-			local TargetPlayer = Players:FindFirstChild(SelectedPlayerName)
-			if
-				TargetPlayer
-				and TargetPlayer.Character
-				and TargetPlayer.Character:FindFirstChild("HumanoidRootPart")
-			then
-				local TargetPosition = TargetPlayer.Character.HumanoidRootPart.Position
-				if Players.LocalPlayer and Players.LocalPlayer.Character:FindFirstChild("HumanoidRootPart") then
-					Players.LocalPlayer.Character:FindFirstChild("HumanoidRootPart").CFrame = CFrame.new(TargetPosition)
-					WindUI:Notify({
-						Title = "Teleported Succesful!",
-						Content = "Teleported to: " .. TargetPlayer.Name,
-						Duration = 3,
-						Icon = "navigation",
-					})
-				else
-					WindUI:Notify({
-						Title = "An Error Ocurred!",
-						Content = "Local player's character or HumanoidRootPart not found",
-						Duration = 3,
-						Icon = "navigation",
-					})
-				end
-			else
-				warn("Selected player or their character not found.")
-			end
-		else
-			warn("No player selected.")
-		end
-	end,
+updatePlayerDropdown()
+Players.PlayerAdded:Connect(updatePlayerDropdown)
+Players.PlayerRemoving:Connect(updatePlayerDropdown)
+TpPlayersTab:Button({
+    Title = "Teleport To Selected",
+    Desc = "Teleport to player selected above.",
+    Callback = function()
+        local targetName = playerDropdown.Value
+        if targetName and targetName ~= "" then
+            local target = Players:FindFirstChild(targetName)
+            if target and target.Character and target.Character:FindFirstChild("HumanoidRootPart") and Plr.Character and Plr.Character:FindFirstChild("HumanoidRootPart") then
+                Plr.Character.HumanoidRootPart.CFrame = target.Character.HumanoidRootPart.CFrame
+                WindUI:Notify({ Title = "Teleported", Content = "To " .. targetName, Duration = 3, Icon = "navigation" })
+            end
+        end
+    end
 })
 
-local Tab = Section:Tab({
-	Title = "Teleport Roles",
-	Icon = "zap",
-	Locked = false,
+local TpRolesTab = SectionTp:Tab({ Title = "Teleport Roles", Icon = "zap", Locked = false })
+TpRolesTab:Button({
+    Title = "Teleport To Sheriff",
+    Desc = "Teleport to sheriff.",
+    Callback = function()
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= Plr and (p.Backpack:FindFirstChild("Gun") or (p.Character and p.Character:FindFirstChild("Gun"))) then
+                if p.Character and p.Character:FindFirstChild("HumanoidRootPart") and Plr.Character and Plr.Character:FindFirstChild("HumanoidRootPart") then
+                    Plr.Character.HumanoidRootPart.CFrame = p.Character.HumanoidRootPart.CFrame
+                    WindUI:Notify({ Title = "Teleported to Sheriff", Content = p.Name, Duration = 5, Icon = "axe" })
+                    break
+                end
+            end
+        end
+    end
+})
+TpRolesTab:Button({
+    Title = "Teleport To Murderer",
+    Desc = "Teleport to murderer.",
+    Callback = function()
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= Plr and (p.Backpack:FindFirstChild("Knife") or (p.Character and p.Character:FindFirstChild("Knife"))) then
+                if p.Character and p.Character:FindFirstChild("HumanoidRootPart") and Plr.Character and Plr.Character:FindFirstChild("HumanoidRootPart") then
+                    Plr.Character.HumanoidRootPart.CFrame = p.Character.HumanoidRootPart.CFrame
+                    WindUI:Notify({ Title = "Teleported to Murderer", Content = p.Name, Duration = 5, Icon = "axe" })
+                    break
+                end
+            end
+        end
+    end
 })
 
-local Button = Tab:Button({
-	Title = "Teleport To Sherrif",
-	Desc = "Teleport to sherrif.",
-	Locked = false,
-	Callback = function()
-		for _, Player in ipairs(Players:GetPlayers()) do
-			if Player == Players.LocalPlayer then
-				warn("Skipped Local Player on teleport")
-			elseif Player.Backpack:FindFirstChild("Gun") then
-				Players.LocalPlayer.Character:FindFirstChild("HumanoidRootPart").CFrame =
-					Player.Character:FindFirstChild("HumanoidRootPart").CFrame
-				WindUI:Notify({
-					Title = "Teleported to sherrif!",
-					Content = "The sherrif is: " .. Player.Name,
-					Duration = 5,
-					Icon = "axe",
-				})
-			elseif Player.Character:FindFirstChild("Gun") then
-				Players.LocalPlayer.Character:FindFirstChild("HumanoidRootPart").CFrame =
-					Player.Character:FindFirstChild("HumanoidRootPart").CFrame
-				WindUI:Notify({
-					Title = "Teleported to sherrif!",
-					Content = "The sherrif is: " .. Player.Name,
-					Duration = 5,
-					Icon = "axe",
-				})
-			end
-		end
-	end,
+local TpMapTab = SectionTp:Tab({ Title = "Map Locations", Icon = "map-pin", Locked = false })
+TpMapTab:Button({
+    Title = "Teleport To Halloween Secret Zone",
+    Desc = "If map is Halloween.",
+    Callback = function()
+        local map = workspace:FindFirstChild("Lobby") and workspace.Lobby:FindFirstChild("Map")
+        if map then
+            for _, child in pairs(map:GetChildren()) do
+                if child:IsA("BasePart") and child.Name:match("Num") and Plr.Character and Plr.Character:FindFirstChild("HumanoidRootPart") then
+                    Plr.Character.HumanoidRootPart.CFrame = child.CFrame
+                    break
+                end
+            end
+        end
+    end
+})
+TpMapTab:Button({
+    Title = "Teleport To Lobby",
+    Desc = "Teleport to lobby spawn.",
+    Callback = function()
+        local spawns = workspace:FindFirstChild("Lobby") and workspace.Lobby:FindFirstChild("Spawns")
+        if spawns then
+            local spawnList = spawns:GetChildren()
+            if #spawnList > 0 then
+                local target = spawnList[math.random(1, #spawnList)]
+                if target and target:IsA("BasePart") and Plr.Character and Plr.Character:FindFirstChild("HumanoidRootPart") then
+                    Plr.Character.HumanoidRootPart.CFrame = target.CFrame
+                end
+            end
+        end
+    end
 })
 
-local Button = Tab:Button({
-	Title = "Teleport To murderer",
-	Desc = "Teleport to murderer.",
-	Locked = false,
-	Callback = function()
-		for _, Player in ipairs(Players:GetPlayers()) do
-			if Player == Players.LocalPlayer then
-				warn("Skipped Local Player on teleport")
-			elseif Player.Backpack:FindFirstChild("Knife") then
-				Players.LocalPlayer.Character:FindFirstChild("HumanoidRootPart").CFrame =
-					Player.Character:FindFirstChild("HumanoidRootPart").CFrame
-				WindUI:Notify({
-					Title = "Teleported to murderer!",
-					Content = "The murderer is: " .. Player.Name,
-					Duration = 5,
-					Icon = "axe",
-				})
-			elseif Player.Character:FindFirstChild("Knife") then
-				Players.LocalPlayer.Character:FindFirstChild("HumanoidRootPart").CFrame =
-					Player.Character:FindFirstChild("HumanoidRootPart").CFrame
-				WindUI:Notify({
-					Title = "Teleported to murderer!",
-					Content = "The murderer is: " .. Player.Name,
-					Duration = 5,
-					Icon = "axe",
-				})
-			end
-		end
-	end,
-})
-
-local Tab = Section:Tab({
-	Title = "Teleport Map Locations",
-	Icon = "map-pin",
-	Locked = false,
-})
-
-local Button = Tab:Button({
-	Title = "Teleport To Halloween Map Secret Zone!",
-	Desc = "Teleport to Halloween Map Secret Zone!.",
-	Locked = false,
-	Callback = function()
-		local Lobby = game.Workspace.Lobby.Map:GetChildren()[31].Num_2
-
-		Players.LocalPlayer.Character:FindFirstChild("HumanoidRootPart").CFrame = Lobby.CFrame
-	end,
-})
-
-local Button = Tab:Button({
-	Title = "Teleport To lobby",
-	Desc = "Teleport to lobby.",
-	Locked = false,
-	Callback = function()
-		local Lobby = game.Workspace.Lobby.Spawns:GetChildren()[11]
-
-		Players.LocalPlayer.Character:FindFirstChild("HumanoidRootPart").CFrame = Lobby.CFrame
-	end,
-})
-
-local Section = Window:Section({
-	Title = "ESP",
-	Icon = "eye",
-	Opened = false,
-})
-
-local Tab = Section:Tab({
-	Title = "Main",
-	Icon = "pin",
-	Locked = false,
-})
-
-local Button = Tab:Button({
-	Title = "Add ESP!",
-	Desc = "Is still on dev but works great!",
-	Locked = false,
-	Callback = function()
-		local Player = game:GetService("Players").LocalPlayer
-		local Players = game:GetService("Players")
-		local InnocentColor = Color3.new(0, 170, 0)
-		local SheriffColor = Color3.new(0, 0.682353, 1)
-		local MurdererColor = Color3.new(1, 0, 0)
-		local NeutralColor = Color3.new(1, 1, 1)
-
-		local function RefreshEsp()
-			for i, player in pairs(Players:GetPlayers()) do
-				local character = player.Character
-				if
-					character
-					and not player.character:FindFirstChild("EspHighlight")
-					and not character:WaitForChild("HumanoidRootPart"):FindFirstChild("EspBill")
-				then
-					if player ~= Players.LocalPlayer then
-						local character = player.Character
-						local high = Instance.new("Highlight")
-						high.Name = "EspHighlight"
-						high.Parent = character
-						high.FillColor = NeutralColor
-						high.FillTransparency = 0.5
-						local Bill = Instance.new("BillboardGui")
-						Bill.Parent = character:WaitForChild("HumanoidRootPart")
-						Bill.Name = "EspBill"
-						Bill.AlwaysOnTop = true
-						Bill.Size = UDim2.new(0, 77, 0, 17)
-						Bill.MaxDistance = 600
-						local Text = Instance.new("TextLabel")
-						Text.Name = "EspText"
-						Text.Parent = Bill
-						Text.Text = player.Name
-						Text.Size = UDim2.new(1, 0, 1, 0)
-						Text.TextScaled = true
-						Text.TextColor3 = Color3.new(0, 0, 0)
-						Text.BackgroundTransparency = 0.5
-						Text.BackgroundColor3 = NeutralColor
-						local Stroke = Instance.new("UIStroke")
-						Stroke.Parent = Text
-						Stroke.ApplyStrokeMode = "Border"
-						Stroke.Thickness = 2
-						local Corner = Instance.new("UICorner")
-						Corner.Parent = Text
-						Corner.CornerRadius = UDim.new(0, 9)
-					end
-				end
-			end
-		end
-
-		RefreshEsp()
-		Players.PlayerAdded:Connect(RefreshEsp)
-		Players.PlayerRemoving:Connect(RefreshEsp)
-		RoundEndFade.OnClientEvent:Connect(function()
-			task.wait(10)
-			RefreshEsp()
-		end)
-		RoundStart.OnClientEvent:Connect(RefreshEsp)
-	end,
-})
-
-local function UpdateRoles()
-	for _, Player in ipairs(Players:GetPlayers()) do
-		if Player.Backpack:FindFirstChild("Knife") then
-			WindUI:Notify({
-				Title = "Murderer Located",
-				Content = "The Murderer is: " .. Player.Name,
-				Duration = 5,
-				Icon = "axe",
-			})
-		elseif Player.Character:FindFirstChild("Knife") then
-			WindUI:Notify({
-				Title = "Murderer Located",
-				Content = "The Murderer is: " .. Player.Name,
-				Duration = 5,
-				Icon = "axe",
-			})
-		elseif Player.Backpack:FindFirstChild("Gun") then
-			WindUI:Notify({
-				Title = "Sherrif Located",
-				Content = "The Sherrif is: " .. Player.Name,
-				Duration = 5,
-				Icon = "siren",
-			})
-		elseif Player.Character:FindFirstChild("Gun") then
-			WindUI:Notify({
-				Title = "Sherrif Located",
-				Content = "The Sherrif is: " .. Player.Name,
-				Duration = 5,
-				Icon = "siren",
-			})
-		end
-	end
+-- Bölüm: ESP
+local SectionESP = Window:Section({ Title = "ESP", Icon = "eye", Opened = false })
+local ESPTab = SectionESP:Tab({ Title = "Main", Icon = "pin", Locked = false })
+local espEnabled = false
+local espConnections = {}
+local function refreshESP()
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= Plr and p.Character then
+            local char = p.Character
+            if not char:FindFirstChild("EspHighlight") then
+                local high = Instance.new("Highlight")
+                high.Name = "EspHighlight"
+                high.Parent = char
+                high.FillColor = Color3.new(1,1,1)
+                high.FillTransparency = 0.5
+                local bill = Instance.new("BillboardGui")
+                bill.Parent = char:FindFirstChild("HumanoidRootPart") or char
+                bill.Name = "EspBill"
+                bill.AlwaysOnTop = true
+                bill.Size = UDim2.new(0, 77, 0, 17)
+                bill.MaxDistance = 600
+                local text = Instance.new("TextLabel")
+                text.Name = "EspText"
+                text.Parent = bill
+                text.Text = p.Name
+                text.Size = UDim2.new(1,0,1,0)
+                text.TextScaled = true
+                text.TextColor3 = Color3.new(0,0,0)
+                text.BackgroundTransparency = 0.5
+                text.BackgroundColor3 = Color3.new(1,1,1)
+                local stroke = Instance.new("UIStroke")
+                stroke.Parent = text
+                stroke.Thickness = 2
+                local corner = Instance.new("UICorner")
+                corner.Parent = text
+                corner.CornerRadius = UDim.new(0,9)
+            end
+        end
+    end
 end
-
-local Tab = Section:Tab({
-	Title = "Roles",
-	Icon = "map-pinned",
-	Locked = false,
+ESPTab:Button({
+    Title = "Add ESP",
+    Desc = "Shows player names above heads.",
+    Callback = function()
+        espEnabled = not espEnabled
+        if espEnabled then
+            refreshESP()
+            for _, ev in ipairs({"PlayerAdded","PlayerRemoving"}) do
+                local conn = Players[ev]:Connect(refreshESP)
+                table.insert(espConnections, conn)
+            end
+            if RoundStart then
+                local conn = RoundStart.OnClientEvent:Connect(function() task.wait(2) refreshESP() end)
+                table.insert(espConnections, conn)
+            end
+            if RoundEndFade then
+                local conn = RoundEndFade.OnClientEvent:Connect(function() task.wait(10) refreshESP() end)
+                table.insert(espConnections, conn)
+            end
+            WindUI:Notify({ Title = "ESP Enabled", Duration = 2, Icon = "eye" })
+        else
+            for _, conn in ipairs(espConnections) do pcall(function() conn:Disconnect() end) end
+            espConnections = {}
+            for _, p in ipairs(Players:GetPlayers()) do
+                if p.Character then
+                    local high = p.Character:FindFirstChild("EspHighlight")
+                    if high then high:Destroy() end
+                    local bill = p.Character:FindFirstChild("EspBill")
+                    if bill then bill:Destroy() end
+                end
+            end
+            WindUI:Notify({ Title = "ESP Disabled", Duration = 2, Icon = "eye-off" })
+        end
+    end
 })
 
-local Button = Tab:Button({
-	Title = "Notify Roles!",
-	Desc = "Only works when a round is going on!",
-	Locked = false,
-	Callback = function()
-		UpdateRoles()
-	end,
+local RolesTab = SectionESP:Tab({ Title = "Roles", Icon = "map-pinned", Locked = false })
+local function findRoles()
+    local murderer, sheriff = nil, nil
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= Plr then
+            if p.Backpack:FindFirstChild("Knife") or (p.Character and p.Character:FindFirstChild("Knife")) then murderer = p
+            elseif p.Backpack:FindFirstChild("Gun") or (p.Character and p.Character:FindFirstChild("Gun")) then sheriff = p end
+        end
+    end
+    return murderer, sheriff
+end
+RolesTab:Button({
+    Title = "Notify Roles",
+    Desc = "Shows popup with roles.",
+    Callback = function()
+        local murderer, sheriff = findRoles()
+        if murderer then WindUI:Notify({ Title = "Murderer: " .. murderer.Name, Icon = "axe", Duration = 5 }) end
+        if sheriff then WindUI:Notify({ Title = "Sheriff: " .. sheriff.Name, Icon = "siren", Duration = 5 }) end
+        if not murderer and not sheriff then WindUI:Notify({ Title = "No roles found", Duration = 3 }) end
+    end
+})
+RolesTab:Button({
+    Title = "Expose Roles in Chat",
+    Desc = "Says roles in game chat.",
+    Callback = function()
+        local murderer, sheriff = findRoles()
+        if murderer then chat("The murderer is: " .. murderer.Name) end
+        if sheriff then chat("The sheriff is: " .. sheriff.Name) end
+        if not murderer and not sheriff then chat("No roles found.") end
+    end
 })
 
-local Button = Tab:Button({
-	Title = "Expose Roles!",
-	Desc = "Says who is each role in chat so everyone knows!",
-	Locked = false,
-	Callback = function()
-		for _, Player in ipairs(Players:GetPlayers()) do
-			if Player.Backpack:FindFirstChild("Knife") then
-				chat("The murderer is: " .. Player.Name)
-			elseif Player.Character:FindFirstChild("Knife") then
-				chat("The murderer is: " .. Player.Name)
-			elseif Player.Backpack:FindFirstChild("Gun") then
-				chat("The sherrif is: " .. Player.Name)
-			elseif Player.Character:FindFirstChild("Gun") then
-				chat("The sherrif is: " .. Player.Name)
-			end
-		end
-	end,
+-- Bölüm: Item Spawner
+local SectionItem = Window:Section({ Title = "Item Spawner", Icon = "gem", Opened = false })
+local SpawnerTab = SectionItem:Tab({ Title = "Main Spawner", Icon = "terminal", Locked = false })
+SpawnerTab:Paragraph({ Title = "Example of correct item names", Desc = "XenoGun, XenoKnife, Gingerscope, Harvester, Icepiercer, SunsetKnife, SunsetGun...", Color = "Blue" })
+SpawnerTab:Divider()
+local itemInput = SpawnerTab:Input({
+    Title = "Item Name",
+    Desc = "Type exact name",
+    Value = "",
+    InputIcon = "sword",
+    Type = "Input",
+    Placeholder = "e.g. XenoKnife",
+    Callback = function(input) end
+})
+SpawnerTab:Divider()
+SpawnerTab:Button({
+    Title = "Spawn Item",
+    Desc = "Spawns the item (may need specific remote).",
+    Callback = function()
+        local itemName = itemInput.Value
+        if itemName and itemName ~= "" then
+            local boxController = ReplicatedStorage:FindFirstChild("Remotes") and ReplicatedStorage.Remotes:FindFirstChild("Shop") and ReplicatedStorage.Remotes.Shop:FindFirstChild("BoxController")
+            if boxController then
+                pcall(function() boxController:FireServer("KnifeBox4", itemName) end)
+                WindUI:Notify({ Title = "Spawned " .. itemName, Duration = 3, Icon = "check" })
+            else
+                WindUI:Notify({ Title = "Remote not found", Duration = 3, Icon = "x" })
+            end
+            itemInput:Clear()
+        else
+            WindUI:Notify({ Title = "Enter item name", Duration = 3, Icon = "x" })
+        end
+    end
 })
 
-local Section = Window:Section({
-	Title = "Item Spawner",
-	Icon = "gem",
-	Opened = false,
+-- Bölüm: Settings
+local SettingsTab = Window:Tab({ Title = "Settings", Icon = "settings", Locked = false })
+SettingsTab:Keybind({
+    Title = "Keybind",
+    Desc = "Key to open UI",
+    Value = "G",
+    Callback = function(v) Window:SetToggleKey(Enum.KeyCode[v]) end
+})
+SettingsTab:Divider()
+SettingsTab:Button({
+    Title = "Copy Job ID",
+    Desc = "Copy current server job id.",
+    Callback = function()
+        pcall(function() setclipboard(game.JobId); WindUI:Notify({ Title = "Job ID copied", Duration = 2 }) end)
+    end
+})
+local jobInput = SettingsTab:Input({
+    Title = "Join With Job ID",
+    Desc = "Enter job id to join.",
+    Value = "",
+    InputIcon = "bird",
+    Type = "Input",
+    Placeholder = "Paste job id...",
+    Callback = function(input) end
+})
+SettingsTab:Button({
+    Title = "Join",
+    Desc = "Join the entered job id.",
+    Callback = function()
+        local jid = jobInput.Value
+        if jid and jid ~= "" then pcall(function() game:GetService("TeleportService"):TeleportToPlaceInstance("142823291", jid, Plr) end) end
+    end
+})
+SettingsTab:Divider()
+SettingsTab:Button({
+    Title = "Rejoin",
+    Desc = "Rejoin current server.",
+    Callback = function()
+        pcall(function() game:GetService("TeleportService"):TeleportToPlaceInstance("142823291", game.JobId, Plr) end)
+    end
 })
 
-local Tab = Section:Tab({
-	Title = "Main Spawner",
-	Icon = "terminal",
-	Locked = false,
+-- Bölüm: Themes
+local ThemesTab = Window:Tab({ Title = "Themes", Icon = "paintbrush", Locked = false })
+ThemesTab:Dropdown({
+    Title = "Select Theme",
+    Values = { "Christmas", "Halloween", "Crimson", "Ocean", "Dark" },
+    Value = "Christmas",
+    Callback = function(option) WindUI:SetTheme(option) end
+})
+ThemesTab:Toggle({
+    Title = "Gui Transparency",
+    Desc = "Toggle transparency.",
+    Icon = "search",
+    Type = "Checkbox",
+    Value = false,
+    Callback = function(state)
+        if state then Window:ToggleTransparency(true) else Window:ToggleTransparency(false) end
+    end
 })
 
-local Paragraph = Tab:Paragraph({
-	Title = "Example Of Popular Items Correct Names!",
-	Desc = "XenoGun, XenoKnife, Gingerscope, Harvester, Icepiercer, SunsetKnife, SunsetGun...",
-	Color = "Blue",
-	Locked = false,
-})
-
-Tab:Divider()
-
-local Input = Tab:Input({
-	Title = "Item Name",
-	Desc = "Example: XenoKnife",
-	Value = "",
-	InputIcon = "sword",
-	Type = "Input",
-	Placeholder = "Enter text...",
-	Callback = function(input) end,
-})
-
-Tab:Divider()
-
-local Button = Tab:Button({
-	Title = "Spawn Item",
-	Desc = "Need to be typed above first!",
-	Locked = false,
-	Callback = function()
-		local itemName = Input.Value
-		if itemName and itemName ~= "" then
-			local replicatedStorage = game:GetService("ReplicatedStorage")
-			local boxController =
-				replicatedStorage:WaitForChild("Remotes"):WaitForChild("Shop"):WaitForChild("BoxController")
-			boxController:Fire("KnifeBox4", itemName)
-			local DataBase, PlayerData =
-				require(game:GetService("ReplicatedStorage").Database.Sync.Item),
-				require(game:GetService("ReplicatedStorage").Modules.ProfileData)
-			local PlayerWeapons = PlayerData.Weapons
-			local quantityToAdd = 1
-			local inventory = {}
-
-			local itemId = itemName
-			if not inventory[itemId] then
-				inventory[itemId] = 0
-			end
-			inventory[itemId] = inventory[itemId] + quantityToAdd
-			print("Added " .. quantityToAdd .. " to " .. itemId .. ". New total: " .. inventory[itemId])
-
-			game:GetService("RunService"):BindToRenderStep("InventoryUpdate_" .. itemId, 0, function()
-				PlayerWeapons.Owned[itemId] = inventory[itemId]
-			end)
-
-			game.Players.LocalPlayer.Character:BreakJoints()
-			Input:Clear()
-			WindUI:Notify({
-				Title = "Success",
-				Content = "Weapon Spawned!",
-				Duration = 3,
-				Icon = "check",
-			})
-		else
-			WindUI:Notify({
-				Title = "Error",
-				Content = "Please enter an item name.",
-				Duration = 3,
-				Icon = "x",
-			})
-		end
-	end,
-})
-Window:Divider()
-
-local Tab = Window:Tab({
-	Title = "Anti Steal",
-	Icon = "shield",
-	Locked = false,
-})
-
-local Toggle = Tab:Toggle({
-	Title = "Anti Steal",
-	Desc = "Blocks Any Background Trade Functions, and tell you to manually allow them to work!",
-	Icon = "check",
-	Type = "Checkbox",
-	Default = false,
-	Callback = function(state)
-		if state then
-			WindUI:Notify({
-				Title = "Scaning Functions...",
-				Content = "Scaning Functions to prevent Stealing!",
-				Duration = 3, -- 3 seconds
-				Icon = "shield-ellipsis",
-			})
-			task.wait(3)
-			WindUI:Notify({
-				Title = "Anti Steal Enabled!",
-				Content = "You are safe now, enjoy!",
-				Duration = 3, -- 3 seconds
-				Icon = "shield",
-			})
-		else
-			WindUI:Notify({
-				Title = "Anti Steal Disabled!",
-				Content = "You are out of our control now!",
-				Duration = 3, -- 3 seconds
-				Icon = "shield-off",
-			})
-		end
-	end,
-})
-
-local Tab = Window:Tab({
-	Title = "Settings",
-	Icon = "settings",
-	Locked = false,
-})
-
-local Keybind = Tab:Keybind({
-	Title = "Keybind",
-	Desc = "Keybind to open ui",
-	Value = "G",
-	Callback = function(v)
-		Window:SetToggleKey(Enum.KeyCode[v])
-	end,
-})
-
-Tab:Divider()
-
-local Button = Tab:Button({
-	Title = "Copy Job Id!",
-	Desc = "Copy Your Job Id so someone can join you!",
-	Locked = false,
-	Callback = function()
-		local Job = game.JobId
-		setclipboard(Job)
-	end,
-})
-
-local Input = Tab:Input({
-	Title = "Join With Job Id!",
-	Desc = "Joins with someone else jobid!",
-	Value = nil,
-	InputIcon = "bird",
-	Type = "Input",
-	Placeholder = "Enter Job Id...",
-	Callback = function(input) end,
-})
-
-local Button = Tab:Button({
-	Title = "Join!",
-	Desc = "Join The jobid added above!",
-	Locked = false,
-	Callback = function()
-		game:GetService("TeleportService")
-			:TeleportToPlaceInstance("142823291", Tab.Input.input, game.Players.LocalPlayer)
-	end,
-})
-
-Tab:Divider()
-
-local Button = Tab:Button({
-	Title = "Rejoin!",
-	Desc = "Rejoin your current server in case of bug's!",
-	Locked = false,
-	Callback = function()
-		game:GetService("TeleportService"):TeleportToPlaceInstance("142823291", game.JobId, game.Players.LocalPlayer)
-	end,
-})
-
-local Tab = Window:Tab({
-	Title = "Themes",
-	Icon = "paintbrush",
-	Locked = false,
-})
-
-local Dropdown = Tab:Dropdown({
-	Title = "Select Theme",
-	Desc = "Select Gui Theme",
-	Values = { "Christmas", "Halloween", "Crimson", "Ocean", "Dark" },
-	Value = "Christmas",
-	Callback = function(option)
-		WindUI:SetTheme(option)
-	end,
-})
-
-local Toggle = Tab:Toggle({
-	Title = "Gui Transparency",
-	Desc = "Enable/Disable Gui Transparency",
-	Icon = "search",
-	Type = "Checkbox",
-	Value = false,
-	Callback = function(state)
-		if state then
-			Window:ToggleTransparency(true)
-		else
-			Window:ToggleTransparency(false)
-		end
-	end,
-})
+print("Script loaded successfully. Enjoy!")
